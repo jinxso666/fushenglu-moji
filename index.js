@@ -1,5 +1,7 @@
+import {connect} from './store.js';
+import {exchange} from './sync.js';
 import {defaults,scan,extract,renderSections,cleanTemplates,mergeTemplates,validTag} from './sections.js';
-import {material,composeBlocks,placeBlock,connect, ensure, makeGroup, titleOf, appendVersion, uid, matches, pack, parseBackup, planMerge} from './core.js';
+import {material,composeBlocks,placeBlock,ensure, makeGroup, titleOf, appendVersion, uid, matches, pack, parseBackup, planMerge} from './core.js';
 import {ctx,account,owners,sameOwner,current,sameChat,snapshot,chatsFor,openTarget,inputBox,reveal,fill} from './bridge.js';
 
 // UI 和宿主的样式隔离。正文、标题、导入内容始终作为文本节点或输入框值处理。
@@ -90,15 +92,104 @@ async function copy(text){
     }
     tell('已复制正文，未附带备注和聊天信息。');
 }
+const syncPref=user=>'FuShiLu.sync.v2.'+user;
+const enabled=user=>!!user&&localStorage.getItem(syncPref(user))==='on';
+let running=false,dirty=false,scheduled,lastStatus='',changedWhileAway=false;
+function showStatus(msg=lastStatus){
+    lastStatus=msg;
+    for(const n of shadow.querySelectorAll('.syncState')){
+        n.textContent=enabled(handle)?(msg||'准备同步…'):'仅此浏览器';
+    }
+}
+function scheduleSync(push=false,ms=300){
+    dirty ||= push;
+    clearTimeout(scheduled);
+    scheduled=setTimeout(()=>synchronize(),ms);
+}
+function freeHome(){
+    return !panel.open||(stack.length===1&&!pickMode&&!main.querySelector('input:focus,select:focus,textarea:focus'));
+}
+async function synchronize(manual=false){
+    if(!storage||!enabled(handle))return;
+    if(running){if(manual)tell('正在同步，请稍候。');return;}
+    if(!manual&&(busy||!freeHome())&&!dirty)return;
+    running=true;
+    dirty=false;
+    const user=handle,db=storage;
+    showStatus('正在同步…');
+    try{
+        ensure(await account()===user,'账号已切换，请刷新。');
+        const ok=()=>user===handle&&db===storage&&enabled(user);
+        const result=await exchange(db,user,()=>ctx().getRequestHeaders(),ok,
+            ()=>manual||(!busy&&freeHome()));
+        if(!ok())return;
+        const now=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+        changedWhileAway ||= !!result.changed;
+        if((manual||changedWhileAway)&&!dirty&&(manual||(!busy&&freeHome()))){
+            const fresh=await db.read();
+            if(ok()&&(manual||(!busy&&freeHome()))&&!dirty){
+                const diff=fresh.length!==library.length||fresh.some((g,i)=>library[i].rev!==g.rev||library[i].id!==g.id);
+                library=fresh;
+                if(diff||changedWhileAway){
+                    syncStars();
+                    if(panel.open)home(true);
+                    changedWhileAway=false;
+                }
+            }
+        }
+        const report=result.conflicts?' · 已分开保留 '+result.conflicts+' 处冲突':'';
+        showStatus((dirty?'本机有新改动，等待同步':result.deferred?'已上传，返回列表后接收其他设备的更改':'已同步 · '+now)+report);
+        if(result.conflicts||manual)tell('已上传 '+result.sent+' 项，接收 '+result.changed+' 项'+report);
+    }catch(e){
+        showStatus('未同步 · '+e.message);
+        if(manual)tell('同步未完成，保留本地数据。'+e.message,true);
+    }finally{
+        running=false;
+        if(dirty)scheduleSync(true);
+    }
+}
+function syncControls(){
+    const state=el('span','syncState',enabled(handle)?lastStatus||'准备同步…':'仅此浏览器');
+    state.setAttribute('role','status');
+    const toggle=button(enabled(handle)?'暂停':'开启同步',async()=>{
+        if(running)return tell('请等当前同步完成。');
+        ensure(await account()===handle,'账号已切换，请刷新。');
+        if(enabled(handle)){
+            localStorage.removeItem(syncPref(handle));lastStatus='';home(true);
+            return tell('本机已暂停，服务器和本地收藏均保留。');
+        }
+        if(!confirm('与当前酒馆账号「'+handle+'」同步？\n\n收藏、改编、图片附件、模板及回收站将以明文合并到本酒馆服务器。使用相同账号的设备可读取。不同改动分开保留，删除也会同步。请先在两端分别导出全部 JSON。'))return;
+        localStorage.setItem(syncPref(handle),'on');home(true);await synchronize(true);
+    },enabled(handle)?'quiet':'primary');
+    return el('div','syncRow',el('strong','','账号同步'),state,
+        ...enabled(handle)?[button('立即同步',()=>synchronize(true),'accent')]:[],toggle);
+}
+function resumeSync(){
+    if(!document.hidden&&enabled(handle))scheduleSync(false,150);
+}
+window.addEventListener('online',resumeSync);
+window.addEventListener('focus',resumeSync);
+document.addEventListener('visibilitychange',resumeSync);
+window.addEventListener('storage',e=>{
+    if(e.key===syncPref(handle)){
+        if(freeHome()&&panel.open)home(true);
+        resumeSync();
+    }
+});
+setInterval(()=>{
+    if(enabled(handle)&&!document.hidden&&!running&&!busy&&freeHome())scheduleSync(false,0);
+},30000);
+
 async function refresh(){
     const user=await account();
-    if(!storage||user!==handle){storage=await connect(user);handle=user;}
+    if(!storage||user!==handle){storage=await connect(user);handle=user;lastStatus='';}
     library=await storage.read();
-    syncStars();
+    syncStars();resumeSync();
 }
 async function commit(changes){
     ensure(await account()===handle,'酒馆账户已变化，请刷新页面。');
     await storage.write(changes);
+    if(enabled(handle))scheduleSync(true,50);
     library=await storage.read();
     syncStars();
 }
@@ -122,10 +213,10 @@ function push(title,node,dirty){
 function back(){
     if(stack.length<2)return close();
     if(frame().dirty?.()&&!confirm('放弃本页未保存的修改？'))return;
-    stack.pop();render();
+    stack.pop();render();if(stack.length===1)resumeSync();
 }
 function canLeave(){return !stack.some(f=>f.dirty?.())||confirm('离开后将丢弃尚未保存的编辑，确定继续？');}
-function close(){if(canLeave()){stack=[];panel.close();}}
+function close(){if(canLeave()){stack=[];panel.close();resumeSync();}}
 panel.addEventListener('cancel',e=>{e.preventDefault();if(!busy)back();});
 panel.addEventListener('keydown',e=>{e.stopPropagation();});
 window.addEventListener('beforeunload',e=>{if(stack.some(f=>f.dirty?.())){e.preventDefault();e.returnValue='';}});
@@ -146,7 +237,7 @@ function home(keep=false){
     if(!keep){page=1;scope='all';}
     const scroll=keep?(stack.length===1?main.scrollTop:stack[0]?.scroll)||0:0;
     stack=[];picked.clear();pickMode=false;
-    push('浮生录·墨迹  v1.1.1',listPage());main.scrollTop=scroll;
+    push('浮生录·墨迹  v1.2.0',listPage());main.scrollTop=scroll;
 }
 async function start(){await refresh();query=category='';home();}
 // 相同文字可能在不同聊天重复出现，去重同时比较来源、日期与附件。
@@ -233,8 +324,8 @@ function listPage(){
     order.setAttribute('aria-label','排序方式');
     const toolsRow=row(button('＋ 新建',()=>edit(null,null),'primary'),button('自由拼接',()=>edit(null,null,true),'accent'),button('分区拼接',()=>edit(null,null,'zones'),'accent'),button('多选',()=>{pickMode=!pickMode;picked.clear();draw();}),
         button('从聊天补收藏',historySearch),button('备份与导入',dataPage),button('回收站',trash));
-    tools.append(el('details','overview',el('summary','','收藏、拼接和数据去向'),hint('点 ☆ 保存这版全文，删聊天后也能读。自由拼接可任意排段，分区拼接可分开组装时间、正文等，再套自己的标签。'),
-        hint('点标题读全文，点「展开」看预览和操作。收藏存在这个浏览器里，卸载插件不会清掉。换设备或清网站数据前先导出全部 JSON。')),toolsRow,el('div','filters',search,cat,order),batch,counter);
+    tools.append(syncControls(),el('details','overview',el('summary','','收藏、拼接和数据去向'),hint('点 ☆ 保存这版全文，删聊天后也能读。自由拼接可任意排段，分区拼接可分开组装时间、正文等，再套自己的标签。'),
+        hint('点标题读全文，点「展开」看预览和操作。收藏先存本机。两端分别开启同步后，使用同一台酒馆、同一账号即可互通。换设备或清网站数据前先导出全部 JSON。')),toolsRow,el('div','filters',search,cat,order),batch,counter);
     const tabs=row(),nav=el('div'),bottom=el('div');
     tabs.classList.add('tabs');node.append(tools,tabs,nav,list,bottom);
     const update=()=>{page=1;query=search.value;category=cat.value;sort=order.value;draw();};
@@ -263,7 +354,7 @@ function listPage(){
         if(pickMode) batch.append(button('全选筛选结果',()=>{showing.forEach(g=>picked.add(g.id));draw();}),
             button('导出所选',()=>backup(selected()),'','包含所选整组及其已移除的改编稿'),button('删除所选 ('+picked.size+')',()=>removeGroups(selected()),'danger'),
             button('退出多选',()=>{pickMode=false;picked.clear();draw();}));
-        counter.textContent='共 '+active.length+' 条收藏 · 匹配 '+showing.length+' 条 · 每页 20 条'+(pickMode?' · 按整组选择，含改编稿':' · 仅存本机浏览器');
+        counter.textContent='共 '+active.length+' 条收藏 · 匹配 '+showing.length+' 条 · 每页 20 条'+(pickMode?' · 按整组选择，含改编稿':'');
         list.replaceChildren();
         for(const g of showing.slice((page-1)*perPage,page*perPage)){
             const v=g.items[0],versions=visible(g).slice(1).reverse();
@@ -328,7 +419,7 @@ function meta(v){
 }
 async function jump(g){
     const {node,notice}=await reveal(g.source,g.items[0].body);
-    stack=[];panel.close();
+    stack=[];panel.close();resumeSync();
     requestAnimationFrame(()=>{
         node.scrollIntoView({block:'center',behavior:'instant'});node.classList.add('fushilu-focus');
         setTimeout(()=>node.classList.remove('fushilu-focus'),4200);
@@ -434,7 +525,7 @@ function picker(done){
     const search=field('','搜索原文与改编稿'),list=el('div','list'),chosen=new Map();
     const next=button('添加所选 (0)',()=>{
         ensure(chosen.size,'请先选择要插入的内容。');
-        stack.pop();render();done([...chosen.values()].map(v=>({name:v.title+' · '+label(v.n),text:v.body})));
+        stack.pop();render();if(stack.length===1)resumeSync();done([...chosen.values()].map(v=>({name:v.title+' · '+label(v.n),text:v.body})));
     },'primary');
     function draw(){
         list.replaceChildren();
@@ -456,15 +547,11 @@ function picker(done){
     search.oninput=()=>{currentPage=1;draw();main.scrollTop=0;};draw();
     push('选择素材',el('section','',el('div','tools composeTop',search,row(next),hint('添加后展开标题选段。可以多次添加同一篇。'),navigation),list));
 }
-const templateKey=()=> 'FuShiLu.templates.v1.'+handle;
-function templates(){
-    const raw=localStorage.getItem(templateKey());
-    return raw?cleanTemplates(JSON.parse(raw)):[];
-}
+function templates(){return storage.templates();}
 async function writeTemplates(items){
     ensure(await account()===handle,'账号已切换，请刷新。');
-    if(items.length)localStorage.setItem(templateKey(),JSON.stringify(cleanTemplates(items)));
-    else localStorage.removeItem(templateKey());
+    await storage.writeTemplates(items);
+    if(enabled(handle))scheduleSync(true,50);
 }
 function takeTags(source,accept){
     const text=source.text,pairs=scan(text);
@@ -472,7 +559,7 @@ function takeTags(source,accept){
     const mode=choice([['inside','只取选中标签里面的文字'],['strip','只去掉选中的标签，保留文字'],['exclude','去掉选中的标签和里面的文字']],'inside');
     const rows=el('div','sourceRows'),preview=el('div','body sample'),selected=new Set(),boxes=[];
     let result='';
-    const ok=button('加入当前分区',()=>{stack.pop();render();accept(result);},'primary');
+    const ok=button('加入当前分区',()=>{stack.pop();render();if(stack.length===1)resumeSync();accept(result);},'primary');
     function update(){
         const picked=pairs.filter(p=>selected.has(p));
         result=extract(text,pairs,picked,mode.value);
@@ -536,7 +623,7 @@ function compose(base,pos,done,sectioned=false){
             remember();
             if(z)Object.assign(z,{name,tag:t});
             else zones.push(zone({name,tag:t,space:'blank'}));
-            stack.pop();render();activate(z?i:zones.length-1);
+            stack.pop();render();if(stack.length===1)resumeSync();activate(z?i:zones.length-1);
         },'primary');
         push(z?'设置分区':'新建分区',el('section','',labeled('分区名称（只在插件里显示）',title),
             labeled('从已有标签选',menu),labeled('输出标签，也可以自己填',tag),
@@ -548,7 +635,7 @@ function compose(base,pos,done,sectioned=false){
         const title=field('','例如：武侠双世界');
         function apply(layout){
             if(zones.some(z=>z.order.length)&&!confirm('替换当前分区并清空已选段落？素材仍保留。'))return;
-            remember();zones=layout.map(zone);stack.pop();render();activate(0);
+            remember();zones=layout.map(zone);stack.pop();render();if(stack.length===1)resumeSync();activate(0);
         }
         const list=el('div','list');
         function refreshList(){
@@ -616,7 +703,7 @@ function compose(base,pos,done,sectioned=false){
                 const free=zone({name:'散段',tag:'',space:'blank'});free.order=movingList;
                 zones.splice(at,0,free);
             }
-            stack.pop();render();activate(target?zones.indexOf(target):at);
+            stack.pop();render();if(stack.length===1)resumeSync();activate(target?zones.indexOf(target):at);
         },'primary');
         push('移动 '+movingList.length+' 段',el('section','',hint('多段会按当前顺序一起移动。选「新建散段」可直接放到两个分区之间。'),
             labeled('移到哪里',dest),labeled('具体位置',place),el('div','body sample',movingList.map(b=>b.text).join('\n\n')),ok));
@@ -704,7 +791,7 @@ function compose(base,pos,done,sectioned=false){
     }
     const finish=button('放入编辑器',()=>{
         const value=result();ensure(value.trim(),'请先选择正文。');
-        stack.pop();render();done({value,cursor:value.length});
+        stack.pop();render();if(stack.length===1)resumeSync();done({value,cursor:value.length});
     },'primary');
     const addBtn=button('＋ 添加收藏',add,'accent');
     const cancel=button('取消移动',()=>{moving=null;drawBoard();});
@@ -844,7 +931,7 @@ function target(texts){
         const pos=inputBox().selectionStart;
         await openTarget(t);
         const box=fill(t,texts[0],position.value,pos);
-        stack=[];panel.close();box.focus();tell('已填入，请检查内容后自行发送。');
+        stack=[];panel.close();resumeSync();box.focus();tell('已填入，请检查内容后自行发送。');
     }
     push('填入聊天',el('section','',hint('只填入正文，不自动发送。跨聊天时若输入框有草稿会停止。发送前请检查开头的 / 命令和宏。'),
         labeled('目标角色或群组',who),labeled('目标聊天',where),labeled('插入位置',position),el('div','body sample',texts[0]),button('确认填入',apply,'primary')));
@@ -861,7 +948,7 @@ async function removeVersion(g,v){
     await commit([change(g,d=>one(d,v.n).deleted=Date.now())]);home(true);tell('可从回收站恢复此版。');
 }
 function trash(){
-    const sec=el('section','',hint('回收站不会自动清空。恢复整组后，之前单独移除的稿件仍在回收站。彻底删除无法撤销。'));
+    const sec=el('section','',hint('回收站不会自动清空。恢复整组后，之前单独移除的稿件仍在回收站。彻底删除无法撤销，开启同步后删除也会传到其他设备。'));
     async function act(g,v,erase){
         if(erase&&!confirm(v?'永久删除该稿？其他稿件将保留来源编号。':'永久删除整组及所有改编和附件？此操作不可撤销。'))return;
         const op=erase&&!v?{before:g}:change(g,d=>{
@@ -954,15 +1041,15 @@ function dataPage(){
         tell(await navigator.storage.persist()?'浏览器已允许此站点持久存储。仍请定期导出备份。':'浏览器未授予持久存储。请定期备份。');
     }));
     sec.append(storageInfo(),head('找回或彻底删除'),hint('找回时请用原浏览器的同一用户资料、原酒馆网址（包括端口）和原账号，重装后打开收藏夹。换过环境就在上面导入 JSON。'),
-        hint('要彻底清掉本账号的浮生录·墨迹数据，先把全部收藏移入回收站，再到「回收站」点「清空回收站」，并在这里删除全部模板。不会删除聊天、下载过的备份或其他设备里的副本。'),
+        hint('要彻底清掉本账号的浮生录·墨迹数据，先把全部收藏移入回收站，再到「回收站」点「清空回收站」，并在这里删除全部模板。开启同步后删除也会同步。暂停或离线设备仍可能保留副本。不会删除聊天和已下载的备份。'),
         button('删除全部个人模板',async()=>{
             ensure(templates().length,'还没有个人模板。');
-            if(confirm('永久删除当前账号在此浏览器中的所有个人模板？不影响收藏。')){await writeTemplates([]);tell('个人模板已删除。');}
+            if(confirm('删除全部个人模板？同步开启后，其他设备也会删除这些模板。')){await writeTemplates([]);tell('个人模板已删除。');}
         },'danger'),button('将全部收藏移入回收站',()=>removeGroups(library.filter(g=>!g.deleted)),'danger'));
     push('备份与导入',sec);
 }
 function help(){
-    const sec=el('section','help',head('浮生录·墨迹 v1.1.1'),hint('作者 · 钟意'));
+    const sec=el('section','help',head('浮生录·墨迹 v1.2.0'),hint('作者 · 钟意'),head('电脑和手机怎么同步？'),hint('先在两端导出全部 JSON，再分别在首页开启同步。保存后自动上传，空闲时约 30 秒检查一次。编辑时暂缓接收，回列表后可点立即同步。只使用本酒馆的文件接口。冲突时分开保留。暂停不会移除服务器副本。'));
     sec.append(head('常用收藏怎么放在前面？'),el('p','','点标题左边的「置顶」，再点「已置顶」取消。置顶按整组保存，数量不限，新置顶的排在前面。可切换全部、置顶、未置顶。点「复制」直接复制原稿，展开后可选改编稿。'),
         head('怎么翻页？'),el('p','','每页 20 条，上下均可翻页或选页。多选可跨页，「全选筛选结果」包含当前筛选的所有页。向下滚动后点「↑ 回顶」。'),
         head('怎么复用分区？'),el('p','','进入「分区拼接」，调整好分区后点「拼接模板」，输入名称并保存。下次在同一处点「使用」。模板只存分区名、顺序、标签和间隔。套用会清空已选段落，保留素材，可撤销。'));
@@ -973,7 +1060,7 @@ function help(){
     ],
     [
         "删了插件，为什么收藏还在？",
-        "插件文件夹里只有程序。收藏和个人模板留在浏览器里。用原来的浏览器用户资料、酒馆网址和账号重装就能再看到。找不到时先检查这三项和回收站。"
+        "插件文件夹里只有程序。收藏和个人模板留在浏览器里，已同步的数据在酒馆账号下也有一份。用原来的浏览器用户资料、酒馆网址和账号重装就能再看到。找不到时先检查这三项和回收站。"
     ],
     [
         "换电脑或清理浏览器前",
@@ -1006,7 +1093,7 @@ function init(){
         b.onclick=open;wand.append(b);
     }
     const settings=$('#extensions_settings2')||$('#extensions_settings');
-    if(settings)settings.append(button('浮生录·墨迹 v1.1.1 · 钟意 · 打开消息收藏夹',start,'menu_button fushilu-open'));
+    if(settings)settings.append(button('浮生录·墨迹 v1.2.0 · 钟意 · 打开消息收藏夹',start,'menu_button fushilu-open'));
     function mark(m){
         const box=m.querySelector('.mes_buttons');
         if(!box||box.querySelector('.fushilu-star'))return;
@@ -1045,3 +1132,4 @@ function init(){
     chat.addEventListener('click',capture);chat.addEventListener('keydown',capture);
 }
 init();
+

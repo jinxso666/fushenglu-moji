@@ -143,3 +143,7 @@ article.compact{padding:4px 9px;border-radius:9px}
 .toTop{position:absolute;right:16px;bottom:16px;z-index:5;border-radius:22px;color:white;background:var(--pine);box-shadow:0 3px 12px #18382d33}
 .toTop:hover{background:#114b41}
 @media(max-width:650px){.compact time{display:none}.compact>.row .badge{display:none}.compact>.row{gap:2px}.compact>.row button:not(.title){padding:4px}.tabs button{padding:5px 6px}}
+
+.syncRow{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;border-radius:12px;background:var(--tint);color:var(--pine);padding:9px 12px;font-size:14px}
+.syncState{flex:1 1 105px;min-width:0;font-size:13px}
+.syncRow button{padding:4px 9px;min-height:32px}

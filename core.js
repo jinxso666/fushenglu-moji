@@ -88,40 +88,6 @@ export function planMerge(local, incoming) {
     return {result,conflicts,skipped:incoming.length-result.length};
 }
 
-export function connect(handle) {
-    return new Promise((resolve,reject)=>{
-        const req=indexedDB.open('ShiYe.library.v1.'+handle,1);
-        req.onupgradeneeded=()=>req.result.createObjectStore('groups',{keyPath:'id'});
-        req.onerror=()=>reject(Error('无法打开本地收藏库。请允许站点使用 IndexedDB。'));
-        req.onsuccess=()=>{
-            const db=req.result;
-            db.onversionchange=()=>db.close();
-            resolve({
-                read:()=>new Promise((ok,no)=>{
-                    const r=db.transaction('groups').objectStore('groups').getAll();
-                    r.onsuccess=()=>ok(r.result); r.onerror=()=>no(r.error);
-                }),
-                // 比较上次读取的修订号，防止两个标签页互相覆盖。整批提交或整批回滚。
-                write:changes=>new Promise((ok,no)=>{
-                    const tx=db.transaction('groups','readwrite'),store=tx.objectStore('groups');
-                    let reason;
-                    tx.oncomplete=()=>ok();
-                    tx.onabort=()=>no(reason||Error(tx.error?.name==='QuotaExceededError'?'浏览器空间不足，本次未保存。先复制未保存文字，再导出全部 JSON。清理不需要的附件或清空回收站后重试。':'保存失败，本批未写入。'));
-                    for(const {before,after} of changes){
-                        const id=(before||after).id, read=store.get(id);
-                        read.onsuccess=()=>{
-                            if(read.result?.rev!==before?.rev){
-                                reason=Error('另一窗口已修改此收藏。请先复制未保存内容，再重新打开收藏夹。');
-                                tx.abort();return;
-                            }
-                            if(after) store.put(after); else store.delete(id);
-                        };
-                    }
-                })
-            });
-        };
-    });
-}
 
 // 按非空行选段，连续选中时保留行间的空白。
 export function paragraphs(text){
@@ -179,3 +145,4 @@ export function placeBlock(order,b,at){
     next.splice(at>from?at-1:at,0,b);
     return next;
 }
+
