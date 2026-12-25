@@ -1,5 +1,5 @@
 import {connect} from './store.js';
-import {exchange} from './sync.js';
+import {exchange} from './sync.js?v=1.2.1';
 import {defaults,scan,extract,renderSections,cleanTemplates,mergeTemplates,validTag} from './sections.js';
 import {material,composeBlocks,placeBlock,ensure, makeGroup, titleOf, appendVersion, uid, matches, pack, parseBackup, planMerge} from './core.js';
 import {ctx,account,owners,sameOwner,current,sameChat,snapshot,chatsFor,openTarget,inputBox,reveal,fill} from './bridge.js';
@@ -138,7 +138,7 @@ async function synchronize(manual=false){
             }
         }
         const report=result.conflicts?' · 已分开保留 '+result.conflicts+' 处冲突':'';
-        showStatus((dirty?'本机有新改动，等待同步':result.deferred?'已上传，返回列表后接收其他设备的更改':'已同步 · '+now)+report);
+        showStatus((dirty?'本机有新改动，等待同步':result.deferred?'已上传，返回列表后接收其他设备的更改':'已同步'+(result.compat?'（兼容模式）':'')+' · '+now)+report);
         if(result.conflicts||manual)tell('已上传 '+result.sent+' 项，接收 '+result.changed+' 项'+report);
     }catch(e){
         showStatus('未同步 · '+e.message);
@@ -237,7 +237,7 @@ function home(keep=false){
     if(!keep){page=1;scope='all';}
     const scroll=keep?(stack.length===1?main.scrollTop:stack[0]?.scroll)||0:0;
     stack=[];picked.clear();pickMode=false;
-    push('浮生录·墨迹  v1.2.0',listPage());main.scrollTop=scroll;
+    push('浮生录·墨迹  v1.2.1',listPage());main.scrollTop=scroll;
 }
 async function start(){await refresh();query=category='';home();}
 // 相同文字可能在不同聊天重复出现，去重同时比较来源、日期与附件。
@@ -1049,7 +1049,7 @@ function dataPage(){
     push('备份与导入',sec);
 }
 function help(){
-    const sec=el('section','help',head('浮生录·墨迹 v1.2.0'),hint('作者 · 钟意'),head('电脑和手机怎么同步？'),hint('先在两端导出全部 JSON，再分别在首页开启同步。保存后自动上传，空闲时约 30 秒检查一次。编辑时暂缓接收，回列表后可点立即同步。只使用本酒馆的文件接口。冲突时分开保留。暂停不会移除服务器副本。'));
+    const sec=el('section','help',head('浮生录·墨迹 v1.2.1'),hint('作者 · 钟意'),head('电脑和手机怎么同步？'),hint('先在两端导出全部 JSON，再分别在首页开启同步。保存后自动上传，空闲时约 30 秒检查一次。编辑时暂缓接收，回列表后可点立即同步。只使用本酒馆的文件接口。冲突时分开保留。暂停不会移除服务器副本。'));
     sec.append(head('常用收藏怎么放在前面？'),el('p','','点标题左边的「置顶」，再点「已置顶」取消。置顶按整组保存，数量不限，新置顶的排在前面。可切换全部、置顶、未置顶。点「复制」直接复制原稿，展开后可选改编稿。'),
         head('怎么翻页？'),el('p','','每页 20 条，上下均可翻页或选页。多选可跨页，「全选筛选结果」包含当前筛选的所有页。向下滚动后点「↑ 回顶」。'),
         head('怎么复用分区？'),el('p','','进入「分区拼接」，调整好分区后点「拼接模板」，输入名称并保存。下次在同一处点「使用」。模板只存分区名、顺序、标签和间隔。套用会清空已选段落，保留素材，可撤销。'));
@@ -1093,7 +1093,7 @@ function init(){
         b.onclick=open;wand.append(b);
     }
     const settings=$('#extensions_settings2')||$('#extensions_settings');
-    if(settings)settings.append(button('浮生录·墨迹 v1.2.0 · 钟意 · 打开消息收藏夹',start,'menu_button fushilu-open'));
+    if(settings)settings.append(button('浮生录·墨迹 v1.2.1 · 钟意 · 打开消息收藏夹',start,'menu_button fushilu-open'));
     function mark(m){
         const box=m.querySelector('.mes_buttons');
         if(!box||box.querySelector('.fushilu-star'))return;

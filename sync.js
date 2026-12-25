@@ -1,5 +1,5 @@
-// 只与本酒馆账号的文件接口通信。每次修订单独写新文件，不覆盖共享索引。
-import {parseBackup,pack,ensure} from './core.js';
+// 只与本酒馆账号的文件接口通信。每次修订单独写新文件。
+import {parseBackup,pack,ensure,uid} from './core.js';
 import {key,obsolete} from './store.js';
 import {cleanTemplates} from './sections.js';
 const prefix='fushenglu-moji-v2-';
@@ -34,6 +34,66 @@ async function batches(items,fn){
     }
     return results;
 }
+// 老版酒馆没有 /list，但 /verify 可批量检查一组明确的文件名。
+// 每个浏览器各写一份目录，目录只含修订编号。先核验正文，再发布目录，最后清理旧稿。
+// 目录未及时更新时，以实际存在的文件为准。升级酒馆后 /list 可以直接发现同一批正文。
+let legacyUntil=0;
+async function compatibility(request,handle){
+    const exists=async urls=>{
+        if(!urls.length)return [];
+        const reply=await request('/api/files/verify',{urls});
+        ensure(urls.every(x=>typeof reply?.[x]==='boolean'),'酒馆未能核对同步文件，请检查文件接口。');
+        return urls.filter(x=>reply[x]);
+    };
+    const pref='FuShiLu.catalog.v1.'+handle;
+    let device=localStorage.getItem(pref);
+    if(!/^[0-9a-f]{32}$/.test(device||'')){
+        device=uid();localStorage.setItem(pref,device);
+    }
+    const catalogPath=i=>'/user/files/'+prefix+'catalog-'+i+'.txt';
+    async function read(url){
+        const d=await request(url);
+        ensure(d?.format==='moji-catalog/1'&&d.owner===handle&&/^[0-9a-f]{32}$/.test(d.device)
+            &&Array.isArray(d.keys)&&d.keys.every(k=>typeof k==='string'&&pattern.test(file(k))),bad);
+        return d;
+    }
+    const known=new Set();
+    let mine,free;
+    // 每批探测 32 个目录。当前批次用满才开下一批，不因重装或更换设备限制总数。
+    for(let page=0;!free;page++){
+        const urls=Array.from({length:32},(_,i)=>catalogPath(page*32+i));
+        const found=await exists(urls);
+        const records=await batches(found,read);
+        records.forEach((d,i)=>{
+            for(const k of d.keys)known.add(k);
+            if(d.device===device)mine=found[i];
+        });
+        const empty=urls.filter(x=>!found.includes(x));
+        if(empty.length)free=empty[parseInt(device.slice(0,8),16)%empty.length];
+    }
+    const remote=new Set();
+    const keys=[...known];
+    for(let i=0;i<keys.length;i+=256){
+        const block=keys.slice(i,i+256);
+        const available=new Set(await exists(block.map(path)));
+        for(const k of block)if(available.has(path(k)))remote.add(k);
+    }
+    async function publish(){
+        const url=mine||free;
+        const race='其他设备正在更新同步目录，稍后自动重试。';
+        const prior=(await exists([url])).length?await read(url):null;
+        ensure(!prior||prior.device===device,race);
+        const snapshot={format:'moji-catalog/1',owner:handle,device,
+            keys:[...new Set([...remote,...(prior?.keys||[]).filter(k=>!known.has(k))])].sort()};
+        const data=await base64(JSON.stringify(snapshot));
+        const out=await request('/api/files/upload',{name:url.split('/').pop(),data});
+        ensure(out.path===url||out.path===url.slice(1),bad);
+        const saved=await read(url);
+        ensure(saved.device===device&&JSON.stringify(saved.keys)===JSON.stringify(snapshot.keys),race);
+    }
+    return {remote,publish};
+}
+
 export async function exchange(db,handle,headers,enabled,canReceive=()=>true){
     const check=()=>ensure(enabled(),'同步已暂停或账号已变更。');
     async function request(url,body){
@@ -45,7 +105,8 @@ export async function exchange(db,handle,headers,enabled,canReceive=()=>true){
                 ...(body?{headers:{...headers(),'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
             if(url==='/api/files/delete'&&r.status===404)return;
             if(!r.ok){
-                if(url==='/api/files/list'&&r.status===404)throw Error('酒馆缺少文件列表接口，请更新 SillyTavern。');
+                if(url==='/api/files/list'&&[404,405,501].includes(r.status))return undefined;
+                if(url==='/api/files/verify'&&r.status===404)throw Error('酒馆不支持文件核对接口，请检查服务端版本。');
                 if(r.status===413)throw Error('单组附件过大，请检查酒馆上传限制。');
                 if([401,403].includes(r.status))throw Error('登录已过期，请刷新酒馆页面。');
                 throw Error('酒馆文件接口返回 '+r.status+'，稍后重试。');
@@ -63,9 +124,15 @@ export async function exchange(db,handle,headers,enabled,canReceive=()=>true){
         ensure(me?.handle===handle,'酒馆账号已切换，请刷新后再操作。');check();
     }
     await verify();
-    const list=await request('/api/files/list',{prefix});
-    ensure(Array.isArray(list)&&list.every(x=>typeof x==='string'),'酒馆未提供文件列表。');
-    const remote=new Set(list.map(x=>x.match(pattern)?.[1]).filter(Boolean));
+    const list=Date.now()<legacyUntil?undefined:await request('/api/files/list',{prefix});
+    let remote,publish;
+    if(list===undefined){
+        if(Date.now()>=legacyUntil)legacyUntil=Date.now()+15*60*1000;
+        ({remote,publish}=await compatibility(request,handle));
+    }else{
+        ensure(Array.isArray(list)&&list.every(x=>typeof x==='string'),'酒馆未提供文件列表。');
+        remote=new Set(list.map(x=>x.match(pattern)?.[1]).filter(Boolean));
+    }
     const before=await db.heads();
     const local=new Set(before.map(key)),old=obsolete(before);
     const incoming=await batches([...remote].filter(k=>!local.has(k)&&!old.has(k)),
@@ -90,6 +157,7 @@ export async function exchange(db,handle,headers,enabled,canReceive=()=>true){
         ensure(JSON.stringify(canonical)===JSON.stringify(saved),bad);
         remote.add(k);
     });
+    if(publish&&pending.length){await verify();await publish();}
     // 只清理由已保存且已核验的后继明确取代的本插件文件。删除标记不带正文。
     const inactive=obsolete(heads);
     const cleanup=[...remote].filter(k=>inactive.has(k));
@@ -97,5 +165,5 @@ export async function exchange(db,handle,headers,enabled,canReceive=()=>true){
         await verify();
         await batches(cleanup,k=>request('/api/files/delete',{path:path(k)}));
     }
-    return {...result,deferred,sent:pending.length};
+    return {...result,deferred,sent:pending.length,compat:!!publish};
 }
