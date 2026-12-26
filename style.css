@@ -1,0 +1,7 @@
+#chat .mes_buttons > .fushilu-star {cursor:pointer; color:inherit; font-size:1em; display:inline-flex; align-items:center; justify-content:center;}
+#chat .mes_buttons > .fushilu-star:hover,#chat .mes_buttons > .fushilu-star:focus-visible {color:#e9ae44;opacity:1}
+#chat .mes.fushilu-focus {outline:2px solid #e2aa4d !important;outline-offset:-3px;background-color:rgba(226,170,77,.12) !important}
+.fushilu-open.menu_button {width:fit-content;max-width:100%;padding:7px 12px;cursor:pointer}
+#fushilu-host {display:block;position:fixed;width:0;height:0;top:0;left:0;}
+#chat .mes_buttons > .fushilu-star.fa-solid {color:#e9ae44;opacity:.95}
+

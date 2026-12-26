@@ -1,0 +1,13 @@
+{
+    "display_name": "浮生录·墨迹",
+    "author": "钟意",
+    "version": "1.2.1",
+    "loading_order": 100,
+    "js": "index.js",
+    "css": "style.css",
+    "requires": [],
+    "optional": [],
+    "dependencies": [],
+    "auto_update": false
+}
+
